@@ -9,7 +9,9 @@ async function metricsHandler(req: Request): Promise<NextResponse> {
   
   // Simple auth check per metriche (optional, commenta se vuoi accesso pubblico)
   const expectedAuth = process.env.METRICS_AUTH_TOKEN;
-  if (expectedAuth && auth !== `Bearer ${expectedAuth}`) {
+  // In produzione le metriche non sono mai pubbliche: senza token configurato restano chiuse.
+  const isProd = process.env.NODE_ENV === 'production';
+  if ((isProd && !expectedAuth) || (expectedAuth && auth !== `Bearer ${expectedAuth}`)) {
     throw new AuthenticationError('Invalid metrics auth token');
   }
 

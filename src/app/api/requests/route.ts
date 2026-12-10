@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { getSupabase } from '@/lib/supabase';
 import { sendTelegramMessage, escapeHtml, getDjPanelUrl } from '@/lib/telegram';
+import { isDJRequest } from '@/lib/djAuth';
 
 const BUILD_TAG = 'requests-diagnostics-v1';
 
@@ -9,25 +10,41 @@ function withVersion<T>(data: T, init?: { status?: number }) {
   return NextResponse.json(data, { status: init?.status, headers: { 'X-App-Version': BUILD_TAG } });
 }
 
+// Campi visibili a un invitato che controlla la propria richiesta: niente IP, user-agent, note o nomi altrui.
+const PUBLIC_FIELDS = 'id,status,title,artists,album,cover_url,created_at';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const sessionToken = url.searchParams.get('session_token');
   const status = url.searchParams.get('status');
   const id = url.searchParams.get('id');
+  const isDJ = isDJRequest(req);
+
+  // Senza credenziali DJ si può leggere solo una richiesta specifica, tramite il suo id.
+  if (!isDJ && (!id || !UUID_RE.test(id))) {
+    return withVersion({ ok: false, error: 'unauthorized' }, { status: 401 });
+  }
+
   const supabase = getSupabase();
   if (supabase) {
-    let q = supabase!.from('richieste_libere').select('*').order('created_at', { ascending: false });
+    let q = supabase!.from('richieste_libere').select(isDJ ? '*' : PUBLIC_FIELDS).order('created_at', { ascending: false });
     if (id) q = q.eq('id', id);
-    if (sessionToken) {
-      // Trova session_id dal token
+    if (isDJ && sessionToken) {
+      // Trova session_id dal token: un token inesistente non deve restituire tutte le richieste.
       const { data: session } = await supabase!.from('sessioni_libere').select('id').eq('token', sessionToken).single();
-      if (session) q = q.eq('session_id', session.id);
+      if (!session) return withVersion({ ok: false, error: 'not_found' }, { status: 404 });
+      q = q.eq('session_id', session.id);
     }
-    if (status) q = q.eq('status', status);
+    if (isDJ && status) q = q.eq('status', status);
     const { data, error } = await q;
-    if (error) return withVersion({ ok: false, error: error.message }, { status: 500 });
+    if (error) {
+      console.error('[REQUESTS_GET_ERROR]', error.message);
+      return withVersion({ ok: false, error: 'db_error' }, { status: 500 });
+    }
     return withVersion({ ok: true, requests: data || [] });
   }
+  return withVersion({ ok: false, error: 'db_unavailable' }, { status: 503 });
 }
 
 export async function POST(req: Request) {
@@ -122,14 +139,10 @@ export async function PATCH(req: Request) {
   try {
   const body = (await req.json()) as { id: string; action: 'accept' | 'reject' | 'mute' | 'merge' | 'cancel'; mergeWithId?: string };
     if (body.action !== 'cancel') {
-      const djSecret = process.env.DJ_PANEL_SECRET?.trim();
-      const djUser = process.env.DJ_PANEL_USER?.trim();
-      if (!djSecret || !djUser) {
+      if (!process.env.DJ_PANEL_SECRET?.trim() || !process.env.DJ_PANEL_USER?.trim()) {
         return withVersion({ ok: false, error: 'misconfigured' }, { status: 500 });
       }
-      const header = req.headers.get('x-dj-secret')?.trim();
-      const headerUser = req.headers.get('x-dj-user')?.trim();
-      if (header !== djSecret || headerUser !== djUser) {
+      if (!isDJRequest(req)) {
         return withVersion({ ok: false, error: 'unauthorized' }, { status: 401 });
       }
     }

@@ -3,7 +3,12 @@
  */
 import { randomBytes, createHmac } from 'crypto';
 
-const JWT_SECRET = process.env.DJ_JWT_SECRET || 'default-dev-secret-change-in-production';
+// Nessun segreto di riserva: senza DJ_JWT_SECRET i token non si possono creare né verificare.
+function jwtSecret(): string {
+  const secret = process.env.DJ_JWT_SECRET;
+  if (!secret) throw new Error('DJ_JWT_SECRET non configurato');
+  return secret;
+}
 const JWT_EXPIRY = 24 * 60 * 60 * 1000; // 24 ore
 
 // Simple JWT implementation (non usare in production mission-critical, usare 'jsonwebtoken' per enterprise)
@@ -19,7 +24,7 @@ export function createDJToken(username: string): string {
   ).toString('base64url');
 
   const message = `${header}.${payload}`;
-  const signature = createHmac('sha256', JWT_SECRET).update(message).digest('base64url');
+  const signature = createHmac('sha256', jwtSecret()).update(message).digest('base64url');
 
   return `${message}.${signature}`;
 }
@@ -32,7 +37,7 @@ export function verifyDJToken(token: string): { valid: boolean; username?: strin
     const [header, payload, signature] = parts;
     const message = `${header}.${payload}`;
 
-    const expectedSig = createHmac('sha256', JWT_SECRET).update(message).digest('base64url');
+    const expectedSig = createHmac('sha256', jwtSecret()).update(message).digest('base64url');
 
     if (signature !== expectedSig) return { valid: false };
 
